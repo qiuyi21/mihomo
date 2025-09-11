@@ -3,6 +3,7 @@ package outboundgroup
 import (
 	"context"
 	"errors"
+	"github.com/metacubex/mihomo/adapter/outboundgroup/osutil"
 	"github.com/metacubex/mihomo/common/callback"
 	N "github.com/metacubex/mihomo/common/net"
 	"github.com/metacubex/mihomo/component/profile/cachefile"
@@ -233,6 +234,9 @@ func (s *selector2) checkLoop() {
 }
 
 func (s *selector2) needUrlTest() bool {
+	if st := osutil.GetPowerState(); st.IsClamClosed() || st.IsSlept() {
+		return false
+	}
 	return true
 }
 
@@ -307,6 +311,8 @@ func (s *selector2) saveSelected(name string) {
 }
 
 func newSelector2(option *GroupCommonOption, providers []provider.ProxyProvider) C.ProxyAdapter {
+	osutil.ListenPowerEvent()
+
 	s := &selector2{
 		Selector: newSelector(option, providers),
 		kickCh:   make(chan struct{}, 1),

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"flag"
 	"fmt"
+	"github.com/metacubex/mihomo/adapter/outboundgroup"
 	"io"
 	"net"
 	"os"
@@ -185,6 +186,7 @@ func main() {
 		updater.RegisterGeoUpdater()
 	}
 
+	defer outboundgroup.Shutdown()
 	defer executor.Shutdown()
 
 	termSign := make(chan os.Signal, 1)
