@@ -150,6 +150,7 @@ func (s *selector2) checkLoop() {
 	var pxy C.Proxy
 	okCount := 0
 	failCount := 2
+	failTimes := make([]time.Time, 0, 4)
 
 	log.Infoln("%s testUrl: %s", s.Name(), s.testUrl)
 
@@ -174,6 +175,7 @@ func (s *selector2) checkLoop() {
 	retry:
 		if lastName != "" && name != lastName {
 			failCount, okCount = 2, 0
+			failTimes = failTimes[:0]
 		}
 		interval = time.Second * 3
 
@@ -205,10 +207,11 @@ func (s *selector2) checkLoop() {
 		if pxy != nil && s.needUrlTest() {
 			if err := s.urlTest(pxy); err != nil {
 				if s.needSelect(err) && s.needUrlTest() {
+					failTimes = s.addFailTime(failTimes)
 					failCount++
 					okCount = 0
 					log.Infoln("%s[%s] urlTest error (count=%d): %v", s.Name(), name, failCount, err)
-					if failCount >= 3 && s.selectNextProxy(name) {
+					if (failCount >= 3 || len(failTimes) >= 4) && s.selectNextProxy(name) {
 						interval = time.Second
 					}
 				} else {
@@ -308,6 +311,24 @@ func (s *selector2) kickCheck() {
 
 func (s *selector2) saveSelected(name string) {
 	cachefile.Cache().SetSelected(s.Name(), name)
+}
+
+func (s *selector2) addFailTime(times []time.Time) []time.Time {
+	now := time.Now()
+	rm, size := 0, len(times)
+	for i := 0; i < size; i++ {
+		if now.Sub(times[i]) > time.Minute*3 {
+			rm++
+		} else {
+			break
+		}
+	}
+	if rm > 0 {
+		a := times[:size-rm]
+		copy(a, times[rm:])
+		times = a
+	}
+	return append(times, now)
 }
 
 func newSelector2(option *GroupCommonOption, providers []provider.ProxyProvider) C.ProxyAdapter {
