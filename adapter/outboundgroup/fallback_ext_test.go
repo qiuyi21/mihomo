@@ -21,6 +21,8 @@ type mockFallbackProxy struct {
 	nextAlive atomic.Bool
 	urlTests  atomic.Int32
 	testDelay time.Duration
+	seqMu     sync.Mutex
+	resultSeq []bool
 }
 
 func newMockFallbackProxy(name string, alive bool) *mockFallbackProxy {
@@ -72,6 +74,12 @@ func (m *mockFallbackProxy) URLTest(ctx context.Context, url string, expectedSta
 	}
 	m.urlTests.Add(1)
 	next := m.nextAlive.Load()
+	m.seqMu.Lock()
+	if len(m.resultSeq) > 0 {
+		next = m.resultSeq[0]
+		m.resultSeq = m.resultSeq[1:]
+	}
+	m.seqMu.Unlock()
 	m.alive.Store(next)
 	if !next {
 		return 0, errors.New("unhealthy")
@@ -462,5 +470,114 @@ func TestFallbackHealthCheckDeduplicatesConcurrentChecks(t *testing.T) {
 	if pPrimary.urlTests.Load() != 1 || pBackup.urlTests.Load() != 1 {
 		t.Fatalf("expected concurrent health checks to be deduplicated to 1 run, got primary=%d backup=%d",
 			pPrimary.urlTests.Load(), pBackup.urlTests.Load())
+	}
+}
+
+func TestFallbackHealthCheckConfirmsPrimaryAliveDoesNotSwitch(t *testing.T) {
+	pPrimary := newMockFallbackProxy("KR-1", true)
+	// 1st probe fails transiently, 2nd confirmation probe succeeds.
+	pPrimary.resultSeq = []bool{false, true}
+	pPrimary.testDelay = 30 * time.Millisecond
+	pBackup := newMockFallbackProxy("US-1", true)
+
+	pd := &mockFallbackProvider{
+		name:    "sub",
+		proxies: []C.Proxy{pPrimary, pBackup},
+	}
+
+	fb, err := NewFallbackExt(
+		GroupCommonOption{
+			Name:        "fb-confirm-alive",
+			Type:        "fallback",
+			URL:         "https://www.gstatic.com/generate_204",
+			Interval:    0,
+			TestTimeout: 1000,
+		},
+		FallbackOption{},
+		pPrimary,
+		[]P.ProxyProvider{pd},
+	)
+	if err != nil {
+		t.Fatalf("NewFallbackExt failed: %v", err)
+	}
+	defer func() { _ = fb.Close() }()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fb.fallbackHealthCheck()
+	}()
+
+	// Even during the confirmation window after the 1st probe fails, Now() must stay on primary.
+	for {
+		select {
+		case <-done:
+			goto finished
+		default:
+			if got := fb.Now(); got != "KR-1" {
+				t.Fatalf("expected fallback to stay on primary KR-1 during confirmation window, got %s", got)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+finished:
+	if pPrimary.urlTests.Load() != 2 {
+		t.Fatalf("expected primary to be probed twice (initial + confirm), got %d", pPrimary.urlTests.Load())
+	}
+	if pBackup.urlTests.Load() != 1 {
+		t.Fatalf("expected backup to be probed once, got %d", pBackup.urlTests.Load())
+	}
+	if got := fb.Now(); got != "KR-1" {
+		t.Fatalf("expected fallback to stay on primary KR-1 after confirmation succeeded, got %s", got)
+	}
+}
+
+func TestFallbackHealthCheckConfirmsPrimaryDeadSwitchesToBackup(t *testing.T) {
+	pPrimary := newMockFallbackProxy("KR-1", true)
+	pPrimary.resultSeq = []bool{false, false}
+	pPrimary.nextAlive.Store(false)
+	pBackup := newMockFallbackProxy("US-1", true)
+
+	pd := &mockFallbackProvider{
+		name:    "sub",
+		proxies: []C.Proxy{pPrimary, pBackup},
+	}
+
+	fb, err := NewFallbackExt(
+		GroupCommonOption{
+			Name:        "fb-confirm-dead",
+			Type:        "fallback",
+			URL:         "https://www.gstatic.com/generate_204",
+			Interval:    0,
+			TestTimeout: 1000,
+		},
+		FallbackOption{},
+		pPrimary,
+		[]P.ProxyProvider{pd},
+	)
+	if err != nil {
+		t.Fatalf("NewFallbackExt failed: %v", err)
+	}
+	defer func() { _ = fb.Close() }()
+
+	fb.ext.core.primaryCheckInterval = 25 * time.Millisecond
+	fb.fallbackHealthCheck()
+
+	if pPrimary.urlTests.Load() != 2 {
+		t.Fatalf("expected primary to be probed twice (initial + confirm), got %d", pPrimary.urlTests.Load())
+	}
+
+	// Without any subsequent traffic/Now() call, primaryWatch must already be running.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) && pPrimary.urlTests.Load() < 3 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if pPrimary.urlTests.Load() < 3 {
+		t.Fatalf("expected primaryWatch to start immediately after primary confirmed dead, got urlTests=%d", pPrimary.urlTests.Load())
+	}
+
+	if got := fb.Now(); got != "US-1" {
+		t.Fatalf("expected fallback to switch to backup US-1 after primary confirmed dead, got %s", got)
 	}
 }

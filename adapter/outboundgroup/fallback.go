@@ -110,20 +110,24 @@ func (f *Fallback) findAliveProxy(touch bool) C.Proxy {
 	proxies := f.GetProxies(touch)
 	var selected C.Proxy
 	selectedName := f.selected.Load()
-	for _, proxy := range proxies {
-		if len(selectedName) == 0 {
-			if proxy.AliveForTestUrl(f.testUrl) {
-				selected = proxy
-				break
-			}
-		} else {
-			if proxy.Name() == selectedName {
+	if len(selectedName) == 0 && len(proxies) > 0 && f.isConfirmingPrimary() {
+		selected = proxies[0]
+	} else {
+		for _, proxy := range proxies {
+			if len(selectedName) == 0 {
 				if proxy.AliveForTestUrl(f.testUrl) {
 					selected = proxy
 					break
-				} else {
-					f.selected.Store("")
-					selectedName = ""
+				}
+			} else {
+				if proxy.Name() == selectedName {
+					if proxy.AliveForTestUrl(f.testUrl) {
+						selected = proxy
+						break
+					} else {
+						f.selected.Store("")
+						selectedName = ""
+					}
 				}
 			}
 		}

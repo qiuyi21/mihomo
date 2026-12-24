@@ -46,6 +46,7 @@ type fallbackExtCore struct {
 	lastTouch            atomic.TypedValue[time.Time]
 	lastBackup           atomic.TypedValue[string]
 	singleDo             *singledo.Single[struct{}]
+	confirmingPrimary    atomic.Bool
 
 	activeOnce sync.Once
 
@@ -161,6 +162,13 @@ func (c *fallbackExtCore) checkFilteredProxies() {
 			timeout = 5 * time.Second
 		}
 
+		primary := proxies[0]
+		primaryWasAlive := len(proxies) > 1 && primary.AliveForTestUrl(c.testUrl)
+		if primaryWasAlive {
+			c.confirmingPrimary.Store(true)
+			defer c.confirmingPrimary.Store(false)
+		}
+
 		eg := new(errgroup.Group)
 		eg.SetLimit(10)
 		for _, proxy := range proxies {
@@ -173,8 +181,39 @@ func (c *fallbackExtCore) checkFilteredProxies() {
 			})
 		}
 		_ = eg.Wait()
+
+		// 若主节点在本轮过滤探测中失活，再次单独探测主节点确认是否真的失活；
+		// 若二次确认仍存活则保持主节点不切换，避免偶发抖动导致误切备节点。
+		if primaryWasAlive && !primary.AliveForTestUrl(c.testUrl) && c.ctx.Err() == nil && !power.ShouldPauseHealthCheck() {
+			log.Debugln("Fallback [%s] primary proxy [%s] failed initial check, re-probing to confirm", c.gb.Name(), primary.Name())
+			ctx, cancel := context.WithTimeout(c.ctx, timeout)
+			_, _ = primary.URLTest(ctx, c.testUrl, c.expectedStatus)
+			cancel()
+			// 先释放 confirmingPrimary，再启动 primaryWatch，避免并发 findAliveProxy
+			// 读到 confirmingPrimary==true 选中主节点并误触发 stopPrimaryWatch。
+			c.confirmingPrimary.Store(false)
+			if primary.AliveForTestUrl(c.testUrl) {
+				c.stopPrimaryWatch()
+				log.Debugln("Fallback [%s] primary proxy [%s] confirmed alive, stay on primary", c.gb.Name(), primary.Name())
+			} else if !c.autoHealthCheck() && len(c.selected.Load()) == 0 && c.hasAliveBackup(proxies) {
+				c.ensurePrimaryWatch()
+			}
+		}
 		return struct{}{}, nil
 	})
+}
+
+func (f *Fallback) isConfirmingPrimary() bool {
+	return f.ext != nil && f.ext.core != nil && f.ext.core.confirmingPrimary.Load()
+}
+
+func (c *fallbackExtCore) hasAliveBackup(proxies []C.Proxy) bool {
+	for _, p := range proxies[1:] {
+		if p.AliveForTestUrl(c.testUrl) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *Fallback) onSelectProxy(proxies []C.Proxy, selected C.Proxy, touch bool) {
@@ -192,12 +231,14 @@ func (f *Fallback) onSelectProxy(proxies []C.Proxy, selected C.Proxy, touch bool
 	// Treat as fallback to a backup proxy only when not manually fixed on a node
 	// and currently routed to a non-primary proxy.
 	if len(proxies) > 1 && len(c.selected.Load()) == 0 && selected != nil && selected.Name() != proxies[0].Name() {
-		backupName := selected.Name()
-		if c.lastBackup.Load() != backupName && c.lastBackup.Swap(backupName) != backupName {
-			log.Infoln("Fallback [%s] switched to backup proxy [%s] (primary: [%s])", c.gb.Name(), backupName, proxies[0].Name())
-		}
-		if !c.autoHealthCheck() {
-			c.ensurePrimaryWatch()
+		if !c.confirmingPrimary.Load() {
+			backupName := selected.Name()
+			if c.lastBackup.Load() != backupName && c.lastBackup.Swap(backupName) != backupName {
+				log.Infoln("Fallback [%s] switched to backup proxy [%s] (primary: [%s])", c.gb.Name(), backupName, proxies[0].Name())
+			}
+			if !c.autoHealthCheck() {
+				c.ensurePrimaryWatch()
+			}
 		}
 		return
 	}
