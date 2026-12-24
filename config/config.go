@@ -71,6 +71,8 @@ type General struct {
 
 // Inbound config
 type Inbound struct {
+	ExtraPorts listener.ExtraPorts `json:"-"`
+
 	Port              int            `json:"port"`
 	SocksPort         int            `json:"socks-port"`
 	RedirPort         int            `json:"redir-port"`
@@ -404,11 +406,11 @@ type RawTLS struct {
 }
 
 type RawConfig struct {
-	Port                          int                     `yaml:"port" json:"port"`
-	SocksPort                     int                     `yaml:"socks-port" json:"socks-port"`
+	Port                          MultiPort               `yaml:"port" json:"port"`
+	SocksPort                     MultiPort               `yaml:"socks-port" json:"socks-port"`
 	RedirPort                     int                     `yaml:"redir-port" json:"redir-port"`
 	TProxyPort                    int                     `yaml:"tproxy-port" json:"tproxy-port"`
-	MixedPort                     int                     `yaml:"mixed-port" json:"mixed-port"`
+	MixedPort                     MultiPort               `yaml:"mixed-port" json:"mixed-port"`
 	ShadowSocksConfig             string                  `yaml:"ss-config" json:"ss-config"`
 	VmessConfig                   string                  `yaml:"vmess-config" json:"vmess-config"`
 	InboundTfo                    bool                    `yaml:"inbound-tfo" json:"inbound-tfo"`
@@ -766,11 +768,11 @@ func parseGeneral(cfg *RawConfig) (*General, error) {
 	}
 	return &General{
 		Inbound: Inbound{
-			Port:              cfg.Port,
-			SocksPort:         cfg.SocksPort,
+			Port:              cfg.Port.Primary(),
+			SocksPort:         cfg.SocksPort.Primary(),
 			RedirPort:         cfg.RedirPort,
 			TProxyPort:        cfg.TProxyPort,
-			MixedPort:         cfg.MixedPort,
+			MixedPort:         cfg.MixedPort.Primary(),
 			ShadowSocksConfig: cfg.ShadowSocksConfig,
 			VmessConfig:       cfg.VmessConfig,
 			AllowLan:          cfg.AllowLan,
@@ -780,6 +782,11 @@ func parseGeneral(cfg *RawConfig) (*General, error) {
 			BindAddress:       cfg.BindAddress,
 			InboundTfo:        cfg.InboundTfo,
 			InboundMPTCP:      cfg.InboundMPTCP,
+			ExtraPorts: listener.ExtraPorts{
+				HTTP:  cfg.Port.Extras(),
+				Socks: cfg.SocksPort.Extras(),
+				Mixed: cfg.MixedPort.Extras(),
+			},
 		},
 		UnifiedDelay: cfg.UnifiedDelay,
 		Mode:         cfg.Mode,

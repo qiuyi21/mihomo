@@ -373,11 +373,17 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 
 	ports := listener.GetPorts()
 
-	listener.ReCreateHTTP(pointerOrDefault(general.Port, ports.Port), tunnel.Tunnel)
-	listener.ReCreateSocks(pointerOrDefault(general.SocksPort, ports.SocksPort), tunnel.Tunnel)
+	httpPort := pointerOrDefault(general.Port, ports.Port)
+	socksPort := pointerOrDefault(general.SocksPort, ports.SocksPort)
+	mixedPort := pointerOrDefault(general.MixedPort, ports.MixedPort)
+	listener.ReleaseConflictingExtraPorts(httpPort, socksPort, mixedPort)
+
+	listener.ReCreateHTTP(httpPort, tunnel.Tunnel)
+	listener.ReCreateSocks(socksPort, tunnel.Tunnel)
 	listener.ReCreateRedir(pointerOrDefault(general.RedirPort, ports.RedirPort), tunnel.Tunnel)
 	listener.ReCreateTProxy(pointerOrDefault(general.TProxyPort, ports.TProxyPort), tunnel.Tunnel)
-	listener.ReCreateMixed(pointerOrDefault(general.MixedPort, ports.MixedPort), tunnel.Tunnel)
+	listener.ReCreateMixed(mixedPort, tunnel.Tunnel)
+	listener.ReCreateExtraPorts(listener.GetExtraPorts(), tunnel.Tunnel)
 	listener.ReCreateTun(pointerOrDefaultTun(general.Tun, listener.LastTunConf), tunnel.Tunnel)
 	listener.ReCreateShadowSocks(pointerOrDefault(general.ShadowSocksConfig, ports.ShadowSocksConfig), tunnel.Tunnel)
 	listener.ReCreateVmess(pointerOrDefault(general.VmessConfig, ports.VmessConfig), tunnel.Tunnel)
