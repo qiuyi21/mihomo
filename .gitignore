@@ -17,6 +17,9 @@ vendor
 
 # GoLand
 .idea/*
+/.openidea/
+
+/build*.sh
 
 # macOS file
 .DS_Store

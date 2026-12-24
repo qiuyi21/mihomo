@@ -146,7 +146,7 @@ func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, provide
 			if groupOption.URL == "" {
 				groupOption.URL = C.DefaultTestURL
 			}
-		} else {
+		} else if groupOption.Type != "fallback" {
 			addTestUrlToProviders(PDs, groupOption.URL, expectedStatus, groupOption.Filter, uint(groupOption.Interval))
 		}
 		providers = append(providers, PDs...)
@@ -167,13 +167,19 @@ func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, provide
 		}
 
 		// select don't need auto health check
-		if groupOption.Type != "select" && groupOption.Type != "relay" {
+		if groupOption.Type != "select" && groupOption.Type != "relay" && groupOption.Type != "fallback" {
 			if groupOption.Interval == 0 {
 				groupOption.Interval = 300
 			}
 		}
 
-		hc := provider.NewHealthCheck(ps, groupOption.URL, uint(groupOption.TestTimeout), uint(groupOption.Interval), groupOption.Lazy, expectedStatus)
+		hcInterval := uint(groupOption.Interval)
+		if groupOption.Type == "fallback" {
+			// fallback 的定时健康检查已由 fallbackExtCore 统一接管（仅检查过滤后的节点），
+			// 这里将 CompatibleProvider 的定时检查间隔置为 0，避免重复测速并保留 groupOption.Interval 供 fallback 判断。
+			hcInterval = 0
+		}
+		hc := provider.NewHealthCheck(ps, groupOption.URL, uint(groupOption.TestTimeout), hcInterval, groupOption.Lazy, expectedStatus)
 
 		pd, err := provider.NewCompatibleProvider(groupName, ps, hc)
 		if err != nil {
@@ -205,7 +211,7 @@ func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, provide
 		if err != nil {
 			return nil, err
 		}
-		return NewFallback(groupOption, opt, emptyFallback, providers)
+		return NewFallbackExt(groupOption, opt, emptyFallback, providers)
 	case "load-balance":
 		opt := LoadBalanceOption{}
 		err = decoder.Decode(config, &opt)

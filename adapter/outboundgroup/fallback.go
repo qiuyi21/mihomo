@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/metacubex/mihomo/common/atomic"
 	"github.com/metacubex/mihomo/common/callback"
 	N "github.com/metacubex/mihomo/common/net"
 	"github.com/metacubex/mihomo/common/utils"
@@ -13,14 +14,17 @@ import (
 	P "github.com/metacubex/mihomo/constant/provider"
 )
 
-type FallbackOption struct{}
+type FallbackOption struct {
+	PrimaryCheckInterval int `group:"primary-check-interval,omitempty"`
+}
 
 type Fallback struct {
 	*GroupBase
 	disableUDP     bool
 	testUrl        string
-	selected       string
+	selected       *atomic.TypedValue[string]
 	expectedStatus string
+	ext            *fallbackExt
 }
 
 func (f *Fallback) Now() string {
@@ -35,7 +39,7 @@ func (f *Fallback) DialContext(ctx context.Context, metadata *C.Metadata) (C.Con
 	if err == nil {
 		c.AppendToChains(f)
 	} else {
-		f.onDialFailed(proxy.Type(), err, f.healthCheck)
+		f.onDialFailed(proxy.Type(), err, f.fallbackHealthCheck)
 	}
 
 	if N.NeedHandshake(c) {
@@ -43,7 +47,7 @@ func (f *Fallback) DialContext(ctx context.Context, metadata *C.Metadata) (C.Con
 			if err == nil {
 				f.onDialSuccess()
 			} else {
-				f.onDialFailed(proxy.Type(), err, f.healthCheck)
+				f.onDialFailed(proxy.Type(), err, f.fallbackHealthCheck)
 			}
 		})
 	}
@@ -89,7 +93,7 @@ func (f *Fallback) MarshalJSON() ([]byte, error) {
 		"all":            all,
 		"testUrl":        f.testUrl,
 		"expectedStatus": f.expectedStatus,
-		"fixed":          f.selected,
+		"fixed":          f.selected.Load(),
 		"hidden":         f.Hidden(),
 		"icon":           f.Icon(),
 		"emptyFallback":  f.EmptyFallback().Name(),
@@ -104,23 +108,32 @@ func (f *Fallback) Unwrap(metadata *C.Metadata, touch bool) C.Proxy {
 
 func (f *Fallback) findAliveProxy(touch bool) C.Proxy {
 	proxies := f.GetProxies(touch)
+	var selected C.Proxy
+	selectedName := f.selected.Load()
 	for _, proxy := range proxies {
-		if len(f.selected) == 0 {
+		if len(selectedName) == 0 {
 			if proxy.AliveForTestUrl(f.testUrl) {
-				return proxy
+				selected = proxy
+				break
 			}
 		} else {
-			if proxy.Name() == f.selected {
+			if proxy.Name() == selectedName {
 				if proxy.AliveForTestUrl(f.testUrl) {
-					return proxy
+					selected = proxy
+					break
 				} else {
-					f.selected = ""
+					f.selected.Store("")
+					selectedName = ""
 				}
 			}
 		}
 	}
 
-	return proxies[0]
+	if selected == nil {
+		selected = proxies[0]
+	}
+	f.onSelectProxy(proxies, selected, touch)
+	return selected
 }
 
 func (f *Fallback) Set(name string) error {
@@ -136,7 +149,7 @@ func (f *Fallback) Set(name string) error {
 		return errors.New("proxy not exist")
 	}
 
-	f.selected = name
+	f.selected.Store(name)
 	if !p.AliveForTestUrl(f.testUrl) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*time.Duration(5000))
 		defer cancel()
@@ -148,7 +161,7 @@ func (f *Fallback) Set(name string) error {
 }
 
 func (f *Fallback) ForceSet(name string) {
-	f.selected = name
+	f.selected.Store(name)
 }
 
 func (f *Fallback) Providers() []P.ProxyProvider {
@@ -176,6 +189,7 @@ func NewFallback(option GroupCommonOption, fallbackOption FallbackOption, emptyF
 		}),
 		disableUDP:     option.DisableUDP,
 		testUrl:        option.URL,
+		selected:       &atomic.TypedValue[string]{},
 		expectedStatus: option.ExpectedStatus,
 	}, nil
 }
