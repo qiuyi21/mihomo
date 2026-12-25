@@ -9,6 +9,7 @@ import (
 	"github.com/metacubex/mihomo/common/atomic"
 	"github.com/metacubex/mihomo/common/singledo"
 	"github.com/metacubex/mihomo/common/utils"
+	"github.com/metacubex/mihomo/component/power"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/log"
@@ -125,6 +126,9 @@ func (f *Fallback) fallbackHealthCheck() {
 		f.GroupBase.healthCheck()
 		return
 	}
+	if f.shouldSkipHealthCheck() {
+		return
+	}
 	if f.failedTesting.Load() {
 		return
 	}
@@ -140,6 +144,10 @@ func (f *Fallback) fallbackHealthCheck() {
 
 func (c *fallbackExtCore) checkFilteredProxies() {
 	if c == nil || c.gb == nil || c.testUrl == "" {
+		return
+	}
+	if power.ShouldPauseHealthCheck() {
+		log.Debugln("Fallback [%s] skip filtered health check while power suspended (%s)", c.gb.Name(), power.GetState())
 		return
 	}
 	_, _, _ = c.singleDo.Do(func() (struct{}, error) {
@@ -250,6 +258,10 @@ func (c *fallbackExtCore) ensurePrimaryWatch() {
 		for {
 			select {
 			case <-ticker.C:
+				if power.ShouldPauseHealthCheck() {
+					log.Debugln("Fallback [%s] skip primary proxy health check while power suspended (%s)", c.gb.Name(), power.GetState())
+					continue
+				}
 				proxies := c.gb.GetProxies(false)
 				if len(proxies) == 0 || len(c.selected.Load()) != 0 {
 					return

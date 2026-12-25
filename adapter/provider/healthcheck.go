@@ -9,6 +9,7 @@ import (
 	"github.com/metacubex/mihomo/common/atomic"
 	"github.com/metacubex/mihomo/common/singledo"
 	"github.com/metacubex/mihomo/common/utils"
+	"github.com/metacubex/mihomo/component/power"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/log"
 
@@ -122,6 +123,10 @@ func (hc *HealthCheck) touch() {
 
 func (hc *HealthCheck) check() {
 	if len(hc.proxies) == 0 {
+		return
+	}
+	if power.ShouldPauseHealthCheck() {
+		log.Debugln("Skip health check while power suspended (%s)", power.GetState())
 		return
 	}
 

@@ -271,6 +271,10 @@ func (gb *GroupBase) onDialFailed(adapterType C.AdapterType, err error, fn func(
 		return
 	}
 
+	if gb.shouldSkipDialFailed(err) {
+		return
+	}
+
 	go func() {
 		if strings.Contains(err.Error(), "connection refused") {
 			fn()
@@ -300,6 +304,9 @@ func (gb *GroupBase) onDialFailed(adapterType C.AdapterType, err error, fn func(
 }
 
 func (gb *GroupBase) healthCheck() {
+	if gb.shouldSkipHealthCheck() {
+		return
+	}
 	if gb.failedTesting.Load() {
 		return
 	}
